@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "CSFloat Actual Float",
+  "version": "0.1.0",
+  "description": "Normalizes CSFloat skin floats to a 0-1 actual float value on listing cards.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://csfloat.com/*",
+        "https://www.csfloat.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "host_permissions": [
+    "https://csfloat.com/*",
+    "https://www.csfloat.com/*"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "page-hook.js"
+      ],
+      "matches": [
+        "https://csfloat.com/*",
+        "https://www.csfloat.com/*"
+      ]
+    }
+  ]
+}
