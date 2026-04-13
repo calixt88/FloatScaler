@@ -1,93 +1,64 @@
 (() => {
-  const EVENT_NAME = "csfloat-actual-float-data";
   const CARD_SELECTOR = "item-card[data-betterfloat]";
-  const DEBUG = true;
+  const STORAGE_KEY = "highlightThresholds";
+  const FLOAT_SELECTOR = "item-float-bar .text-info .wear";
+  const BAR_SELECTOR = "item-float-bar .float-bar";
+  const HIGHLIGHT_CLASS = "csfloat-highlight-card";
+  const VALUE_CLASS = "csfloat-actual-float";
+  const DEFAULT_HIGHLIGHT_COLOR = "#ffd54a";
   const processedCards = new WeakMap();
-  const entriesById = new Map();
-  const entriesByFloat = new Map();
-
-  function log(...args) {
-    if (DEBUG) {
-      console.log("[CSFloat Actual Float]", ...args);
-    }
-  }
-
-  function warn(...args) {
-    if (DEBUG) {
-      console.warn("[CSFloat Actual Float]", ...args);
-    }
-  }
-
-  function injectPageHook() {
-    const script = document.createElement("script");
-    script.src = chrome.runtime.getURL("page-hook.js");
-    script.async = false;
-    (document.head || document.documentElement).appendChild(script);
-    script.remove();
-    log("Injected page hook");
-  }
+  let highlightSettings = {
+    highlightBelow: null,
+    highlightAbove: null,
+    highlightColor: DEFAULT_HIGHLIGHT_COLOR
+  };
 
   function clamp(value) {
     if (!Number.isFinite(value)) {
       return null;
     }
 
-    if (value < 0) {
-      return 0;
-    }
-
-    if (value > 1) {
-      return 1;
-    }
-
-    return value;
+    return Math.min(1, Math.max(0, value));
   }
 
-  function toFloatKey(value) {
-    return Number(value).toFixed(8);
-  }
-
-  function rememberEntry(entry) {
-    for (const id of entry.ids || []) {
-      entriesById.set(String(id), entry);
-    }
-
-    const floatKey = toFloatKey(entry.floatValue);
-    const list = entriesByFloat.get(floatKey) || [];
-    entriesByFloat.set(
-      floatKey,
-      [entry, ...list.filter((item) => item.normalizedText !== entry.normalizedText)].slice(0, 10)
-    );
-
-    log("Remembered API entry", {
-      ids: entry.ids,
-      floatValue: entry.floatValue,
-      normalized: entry.normalizedText,
-      minFloat: entry.minFloat,
-      maxFloat: entry.maxFloat
-    });
-  }
-
-  function parseCardData(card) {
-    const raw = card.getAttribute("data-betterfloat");
-    if (!raw) {
+  function parseOptionalThreshold(value) {
+    if (value === null || value === undefined || value === "") {
       return null;
     }
 
-    try {
-      return JSON.parse(raw);
-    } catch (error) {
-      warn("Failed to parse data-betterfloat", error, card);
-      return null;
-    }
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
   }
 
-  function parsePercent(value) {
+  function normalizeColor(value) {
     if (typeof value !== "string") {
+      return DEFAULT_HIGHLIGHT_COLOR;
+    }
+
+    const trimmed = value.trim();
+    return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : DEFAULT_HIGHLIGHT_COLOR;
+  }
+
+  function normalizeSettings(raw) {
+    return {
+      highlightBelow: parseOptionalThreshold(raw?.highlightBelow),
+      highlightAbove: parseOptionalThreshold(raw?.highlightAbove),
+      highlightColor: normalizeColor(raw?.highlightColor)
+    };
+  }
+
+  function applyTheme() {
+    const color = normalizeColor(highlightSettings.highlightColor);
+    document.documentElement.style.setProperty("--aft-highlight-color", color);
+    document.documentElement.style.setProperty("--aft-highlight-color-soft", `${color}33`);
+  }
+
+  function parsePercent(styleValue) {
+    if (typeof styleValue !== "string") {
       return null;
     }
 
-    const match = value.match(/(-?\d+(?:\.\d+)?)%/);
+    const match = styleValue.match(/(-?\d+(?:\.\d+)?)%/);
     if (!match) {
       return null;
     }
@@ -96,131 +67,123 @@
     return Number.isFinite(parsed) ? parsed : null;
   }
 
-  function getVisibleFloat(card, cardData) {
-    const fromData = Number(cardData?.item?.float_value);
-    if (Number.isFinite(fromData)) {
-      return fromData;
-    }
-
-    const wearNode = findWearNode(card);
-    if (!wearNode) {
-      return null;
-    }
-
-    const parsed = Number((wearNode.textContent || "").trim());
-    return Number.isFinite(parsed) ? parsed : null;
+  function findFloatNode(card) {
+    return card.querySelector(FLOAT_SELECTOR) || card.querySelector(".wear");
   }
 
   function findFloatBar(card) {
-    return card.querySelector("item-float-bar .float-bar");
+    return card.querySelector(BAR_SELECTOR);
   }
 
-  function buildEntryFromFloatBar(card, cardData) {
-    const floatBar = findFloatBar(card);
-    const visibleFloat = getVisibleFloat(card, cardData);
-    if (!floatBar || !Number.isFinite(visibleFloat)) {
+  function getVisibleFloat(card) {
+    const raw = card.getAttribute("data-betterfloat");
+    if (raw) {
+      try {
+        const data = JSON.parse(raw);
+        const fromData = Number(data?.item?.float_value);
+        if (Number.isFinite(fromData)) {
+          return fromData;
+        }
+      } catch {
+        // Ignore malformed card metadata and fall back to visible text.
+      }
+    }
+
+    const node = findFloatNode(card);
+    if (!node) {
       return null;
     }
 
-    const startPercent = parsePercent(floatBar.style.left) ?? 0;
+    const parsed = Number((node.textContent || "").trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  function buildEntry(card) {
+    const visibleFloat = getVisibleFloat(card);
+    const floatBar = findFloatBar(card);
+    if (!Number.isFinite(visibleFloat) || !floatBar) {
+      return null;
+    }
+
+    const minPercent = parsePercent(floatBar.style.left) ?? 0;
     const widthPercent = parsePercent(floatBar.style.width);
     if (!Number.isFinite(widthPercent) || widthPercent <= 0) {
-      warn("Missing float bar width for card", cardData?.id, floatBar.style.cssText);
       return null;
     }
 
-    const minFloat = startPercent / 100;
-    const maxFloat = (startPercent + widthPercent) / 100;
+    const minFloat = minPercent / 100;
+    const maxFloat = (minPercent + widthPercent) / 100;
     const normalized = clamp((visibleFloat - minFloat) / (maxFloat - minFloat));
     if (normalized === null) {
       return null;
     }
 
-    const id = cardData?.id ? String(cardData.id) : null;
-    const entry = {
-      ids: id ? [id] : [],
+    return {
       floatValue: visibleFloat,
       minFloat,
       maxFloat,
       normalized,
       normalizedText: normalized.toFixed(6)
     };
-
-    log("Built DOM entry", {
-      id,
-      visibleFloat,
-      startPercent,
-      widthPercent,
-      normalized: entry.normalizedText
-    });
-
-    return entry;
   }
 
-  function findEntryForCard(card) {
-    const cardData = parseCardData(card);
-    if (!cardData) {
-      warn("Card missing parsable data-betterfloat", card);
-      return null;
+  function shouldHighlight(entry) {
+    if (!entry || !Number.isFinite(entry.normalized)) {
+      return false;
     }
 
-    const cardId = cardData.id ? String(cardData.id) : null;
-    if (cardId && entriesById.has(cardId)) {
-      log("Matched card by API id", cardId);
-      return entriesById.get(cardId);
+    if (
+      Number.isFinite(highlightSettings.highlightBelow) &&
+      entry.normalized < highlightSettings.highlightBelow
+    ) {
+      return true;
     }
 
-    const visibleFloat = getVisibleFloat(card, cardData);
-    if (Number.isFinite(visibleFloat)) {
-      const byFloat = entriesByFloat.get(toFloatKey(visibleFloat));
-      if (byFloat?.[0]) {
-        log("Matched card by API float", visibleFloat);
-        return byFloat[0];
-      }
+    if (
+      Number.isFinite(highlightSettings.highlightAbove) &&
+      entry.normalized > highlightSettings.highlightAbove
+    ) {
+      return true;
     }
 
-    return buildEntryFromFloatBar(card, cardData);
+    return false;
   }
 
-  function findWearNode(card) {
-    return card.querySelector("item-float-bar .text-info .wear") || card.querySelector(".wear");
+  function applyHighlight(card, entry) {
+    const target = card.querySelector("mat-card.item-card") || card;
+    target.classList.toggle(HIGHLIGHT_CLASS, shouldHighlight(entry));
   }
 
   function upsertActualFloat(card, entry) {
-    const wearNode = findWearNode(card);
-    if (!wearNode) {
-      warn("Wear node not found", card);
+    const floatNode = findFloatNode(card);
+    if (!floatNode) {
       return;
     }
 
-    const nextText = `${entry.normalizedText}`;
     const title = `Actual float normalized from ${entry.floatValue} with cap ${entry.minFloat}-${entry.maxFloat}`;
     const existing = processedCards.get(card);
 
     if (existing) {
-      if (existing.textContent !== nextText) {
-        existing.textContent = nextText;
-        existing.title = title;
-        log("Updated actual float", nextText);
-      }
+      existing.textContent = entry.normalizedText;
+      existing.title = title;
+      applyHighlight(card, entry);
       return;
     }
 
     const actualNode = document.createElement("div");
-    actualNode.className = wearNode.className ? `${wearNode.className} csfloat-actual-float` : "csfloat-actual-float";
-    actualNode.textContent = nextText;
+    actualNode.className = floatNode.className ? `${floatNode.className} ${VALUE_CLASS}` : VALUE_CLASS;
+    actualNode.textContent = entry.normalizedText;
     actualNode.title = title;
 
-    wearNode.insertAdjacentElement("afterend", actualNode);
+    floatNode.insertAdjacentElement("afterend", actualNode);
     processedCards.set(card, actualNode);
-    log("Inserted actual float", nextText);
+    applyHighlight(card, entry);
   }
 
   function scanCards(root = document) {
     const cards = root.querySelectorAll(CARD_SELECTOR);
-    log("Scanning cards", cards.length);
     for (const card of cards) {
-      const entry = findEntryForCard(card);
+      const entry = buildEntry(card);
       if (entry) {
         upsertActualFloat(card, entry);
       }
@@ -234,7 +197,7 @@
 
     const card = node.matches(CARD_SELECTOR) ? node : node.closest(CARD_SELECTOR);
     if (card) {
-      const entry = findEntryForCard(card);
+      const entry = buildEntry(card);
       if (entry) {
         upsertActualFloat(card, entry);
       }
@@ -257,24 +220,32 @@
       childList: true,
       subtree: true
     });
-
-    log("Started DOM observer");
   }
 
-  window.addEventListener(EVENT_NAME, (event) => {
-    const entry = event.detail;
-    if (!entry || !Number.isFinite(entry.floatValue)) {
-      return;
-    }
-
-    rememberEntry(entry);
+  function applySettings(settings) {
+    highlightSettings = normalizeSettings(settings);
+    applyTheme();
     scanCards();
-  });
+  }
 
-  injectPageHook();
+  function loadHighlightSettings() {
+    chrome.storage.local.get([STORAGE_KEY], (result) => {
+      applySettings(result[STORAGE_KEY]);
+    });
+
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== "local" || !changes[STORAGE_KEY]) {
+        return;
+      }
+
+      applySettings(changes[STORAGE_KEY].newValue || {});
+    });
+  }
+
+  loadHighlightSettings();
 
   const bootstrap = () => {
-    log("Bootstrapping content script", window.location.href);
+    applyTheme();
     scanCards();
     startObserver();
   };

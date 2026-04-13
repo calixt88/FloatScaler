@@ -1,4 +1,16 @@
+:root {
+  --aft-highlight-color: #ffd54a;
+  --aft-highlight-color-soft: rgba(255, 213, 74, 0.2);
+}
+
 .csfloat-actual-float {
-  color: #4da3ff !important;
+  color: #49a6ff !important;
   margin-top: 2px;
+}
+
+.csfloat-highlight-card {
+  outline: 3px solid var(--aft-highlight-color) !important;
+  outline-offset: 2px;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--aft-highlight-color-soft);
 }
